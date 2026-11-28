@@ -1,28 +1,39 @@
 #!/bin/bash
-set -ex
+# Applies the Terraform in this folder.
+# Needs: aws CLI credentials (Terraform state lives in S3) and CLOUDFLARE_API_TOKEN,
+# either already in your environment (~/.vault-env) or in an optional .env at the project root.
+# Don't add `set -x` or a bare `export`: both print secrets to the terminal.
+set -euo pipefail
 
-_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_project="${_scripts}/.."
-_infra="${_scripts}/../infra"
+_infra="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_project="${_infra}/.."
 APPNAME="APP_NAME"
 
-# Terraform state, bucket name
-AWS_ACCOUNT_ID=$(aws sts get-caller-identity | jq -r '.Account')
-terraform_state_bucket="terraform-remote-$AWS_ACCOUNT_ID"
+if [[ -f "${_project}/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${_project}/.env"
+  set +a
+fi
 
-export $(grep -v '^#' $_project/.env | xargs)
+if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+  echo "CLOUDFLARE_API_TOKEN is not set (export it or put it in .env)" >&2
+  exit 1
+fi
 
-# Sourced from .vault-env
-export TF_VAR_cloudflare_api_token=$CLOUDFLARE_API_TOKEN
+export TF_VAR_cloudflare_api_token="${CLOUDFLARE_API_TOKEN}"
 
-pushd "${_infra}"
+AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+terraform_state_bucket="terraform-remote-${AWS_ACCOUNT_ID}"
 
-terraform init \
-  -backend-config bucket="${terraform_state_bucket}" \
+cd "${_infra}"
+
+echo "==> terraform init (state: s3://${terraform_state_bucket}/${APPNAME})"
+terraform init -input=false \
+  -backend-config="bucket=${terraform_state_bucket}" \
   -backend-config="region=${TF_VAR_region:-us-west-2}" \
-  -backend-config="key=$APPNAME" \
+  -backend-config="key=${APPNAME}" \
   -backend-config="encrypt=true"
 
-terraform apply -auto-approve
-popd
-
+echo "==> terraform apply"
+terraform apply -input=false -auto-approve
